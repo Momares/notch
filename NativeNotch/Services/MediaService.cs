@@ -36,12 +36,15 @@ namespace NativeNotch.Services
     public class MediaSnapshot
     {
         public MediaSessionInfo Active;
+        public bool IsManualSelection;
         public List<MediaSessionInfo> Sessions = new List<MediaSessionInfo>();
         public long TimestampMs;
     }
 
     public class MediaService
     {
+        public event Action MediaChanged;
+
         private const string POTPLAYER_ID = "native::potplayer";
 
         private const uint WM_COMMAND = 0x0111;
@@ -84,10 +87,14 @@ namespace NativeNotch.Services
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         private GlobalSystemMediaTransportControlsSessionManager _manager;
+        private bool _eventsHooked = false;
         private readonly object _lock = new object();
         private readonly int _selfPid = Process.GetCurrentProcess().Id;
-        private string _selectedAppId = null;
+
+        private string _manualSelectedId = null;
         private string _lastActiveResolvedId = null;
+        private string _lastPlayingId = null;
+        private readonly Dictionary<string, long> _lastPlayingTicks = new Dictionary<string, long>();
         private string _lastForegroundProcName = "";
         private readonly Dictionary<string, byte[]> _thumbCache = new Dictionary<string, byte[]>();
         private DateTime _lastInitAttempt = DateTime.MinValue;
@@ -101,8 +108,7 @@ namespace NativeNotch.Services
         private static long SafeSendPotQuery(IntPtr hwnd, int potCmd)
         {
             IntPtr result;
-            // SMTO_ABORTIFHUNG = 0x0002, timeout = 250ms
-            IntPtr ok = SendMessageTimeout(hwnd, WM_USER, (IntPtr)potCmd, IntPtr.Zero, 0x0002, 250, out result);
+            IntPtr ok = SendMessageTimeout(hwnd, WM_USER, (IntPtr)potCmd, IntPtr.Zero, 0x0002, 220, out result);
             if (ok == IntPtr.Zero) return -1;
             return result.ToInt64();
         }
@@ -118,7 +124,7 @@ namespace NativeNotch.Services
                 };
                 if (op.Status == AsyncStatus.Started)
                 {
-                    mre.Wait(2500);
+                    mre.Wait(2200);
                 }
             }
             if (op.Status == AsyncStatus.Completed) return op.GetResults();
@@ -133,10 +139,26 @@ namespace NativeNotch.Services
             try
             {
                 _manager = AwaitOp(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                if (_manager != null && !_eventsHooked)
+                {
+                    _eventsHooked = true;
+                    _manager.SessionsChanged += delegate { FireMediaChanged(); };
+                    _manager.CurrentSessionChanged += delegate { FireMediaChanged(); };
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLogger.Error("MediaService.Init", ex, 60);
                 _manager = null;
+            }
+        }
+
+        private void FireMediaChanged()
+        {
+            Action cb = MediaChanged;
+            if (cb != null)
+            {
+                try { cb(); } catch { }
             }
         }
 
@@ -149,10 +171,10 @@ namespace NativeNotch.Services
                 uint pid;
                 GetWindowThreadProcessId(fg, out pid);
                 if (pid == 0 || (int)pid == _selfPid) return;
-                Process p = Process.GetProcessById((int)pid);
-                if (p != null && !string.IsNullOrEmpty(p.ProcessName))
+                using (Process p = Process.GetProcessById((int)pid))
                 {
-                    _lastForegroundProcName = p.ProcessName.ToLowerInvariant();
+                    if (p != null && !string.IsNullOrEmpty(p.ProcessName))
+                        _lastForegroundProcName = p.ProcessName.ToLowerInvariant();
                 }
             }
             catch { }
@@ -173,8 +195,12 @@ namespace NativeNotch.Services
                     Process[] procs = Process.GetProcessesByName(names[n]);
                     for (int i = 0; i < procs.Length; i++)
                     {
-                        if (procs[i].MainWindowHandle != IntPtr.Zero)
-                            return procs[i].MainWindowHandle;
+                        try
+                        {
+                            if (procs[i].MainWindowHandle != IntPtr.Zero)
+                                return procs[i].MainWindowHandle;
+                        }
+                        finally { procs[i].Dispose(); }
                     }
                 }
                 catch { }
@@ -201,11 +227,8 @@ namespace NativeNotch.Services
             else if (title.EndsWith(" - Daum PotPlayer", StringComparison.OrdinalIgnoreCase))
                 title = title.Substring(0, title.Length - " - Daum PotPlayer".Length).Trim();
 
-            // If PotPlayer is open with no file loaded and status <= 0 and total <= 0, still allow if title is non-generic
             if (totalMs <= 0 && statusVal <= 0 && (string.IsNullOrEmpty(title) || title.Equals("PotPlayer", StringComparison.OrdinalIgnoreCase)))
-            {
                 return null;
-            }
 
             string status = "Stopped";
             if (statusVal == 2) status = "Playing";
@@ -237,15 +260,31 @@ namespace NativeNotch.Services
         {
             lock (_lock)
             {
-                _selectedAppId = string.IsNullOrEmpty(appId) ? null : appId;
+                if (string.IsNullOrEmpty(appId))
+                {
+                    _manualSelectedId = null;
+                    return;
+                }
+                // Clicking an already manually-selected session returns to Auto mode
+                if (string.Equals(_manualSelectedId, appId, StringComparison.OrdinalIgnoreCase))
+                    _manualSelectedId = null;
+                else
+                    _manualSelectedId = appId;
             }
         }
 
-        private bool IsPotPlayerSelected()
+        public void ClearManualSelection()
         {
-            if (_selectedAppId == POTPLAYER_ID) return true;
-            if (string.IsNullOrEmpty(_selectedAppId) && _lastActiveResolvedId == POTPLAYER_ID) return true;
-            return false;
+            lock (_lock)
+            {
+                _manualSelectedId = null;
+            }
+        }
+
+        private bool IsPotPlayerTarget()
+        {
+            string targetId = !string.IsNullOrEmpty(_manualSelectedId) ? _manualSelectedId : _lastActiveResolvedId;
+            return string.Equals(targetId, POTPLAYER_ID, StringComparison.OrdinalIgnoreCase);
         }
 
         private GlobalSystemMediaTransportControlsSession GetTargetSmtcSession()
@@ -256,7 +295,7 @@ namespace NativeNotch.Services
             IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions = _manager.GetSessions();
             if (sessions == null || sessions.Count == 0) return null;
 
-            string preferredId = !string.IsNullOrEmpty(_selectedAppId) ? _selectedAppId : _lastActiveResolvedId;
+            string preferredId = !string.IsNullOrEmpty(_manualSelectedId) ? _manualSelectedId : _lastActiveResolvedId;
             if (!string.IsNullOrEmpty(preferredId) && preferredId != POTPLAYER_ID)
             {
                 for (int i = 0; i < sessions.Count; i++)
@@ -275,7 +314,7 @@ namespace NativeNotch.Services
             bool handled = false;
             lock (_lock)
             {
-                if (IsPotPlayerSelected())
+                if (IsPotPlayerTarget())
                 {
                     IntPtr hwnd = FindPotPlayerHwnd();
                     if (hwnd != IntPtr.Zero)
@@ -309,8 +348,9 @@ namespace NativeNotch.Services
                                 if (!handled) handled = AwaitOp(s.TryTogglePlayPauseAsync());
                             }
                         }
-                        catch
+                        catch (Exception ex)
                         {
+                            AppLogger.Error("MediaService.Toggle", ex, 15);
                             handled = false;
                         }
                     }
@@ -324,7 +364,7 @@ namespace NativeNotch.Services
             bool handled = false;
             lock (_lock)
             {
-                if (IsPotPlayerSelected())
+                if (IsPotPlayerTarget())
                 {
                     IntPtr hwnd = FindPotPlayerHwnd();
                     if (hwnd != IntPtr.Zero)
@@ -335,7 +375,8 @@ namespace NativeNotch.Services
                     GlobalSystemMediaTransportControlsSession s = GetTargetSmtcSession();
                     if (s != null)
                     {
-                        try { handled = AwaitOp(s.TrySkipNextAsync()); } catch { }
+                        try { handled = AwaitOp(s.TrySkipNextAsync()); }
+                        catch (Exception ex) { AppLogger.Error("MediaService.Next", ex, 15); }
                     }
                 }
             }
@@ -347,7 +388,7 @@ namespace NativeNotch.Services
             bool handled = false;
             lock (_lock)
             {
-                if (IsPotPlayerSelected())
+                if (IsPotPlayerTarget())
                 {
                     IntPtr hwnd = FindPotPlayerHwnd();
                     if (hwnd != IntPtr.Zero)
@@ -358,7 +399,8 @@ namespace NativeNotch.Services
                     GlobalSystemMediaTransportControlsSession s = GetTargetSmtcSession();
                     if (s != null)
                     {
-                        try { handled = AwaitOp(s.TrySkipPreviousAsync()); } catch { }
+                        try { handled = AwaitOp(s.TrySkipPreviousAsync()); }
+                        catch (Exception ex) { AppLogger.Error("MediaService.Prev", ex, 15); }
                     }
                 }
             }
@@ -369,18 +411,20 @@ namespace NativeNotch.Services
         {
             lock (_lock)
             {
-                if (IsPotPlayerSelected())
+                if (IsPotPlayerTarget())
                 {
                     IntPtr hwnd = FindPotPlayerHwnd();
                     if (hwnd != IntPtr.Zero)
-                    {
                         PostMessage(hwnd, WM_USER, (IntPtr)POT_SET_CURRENT_TIME, (IntPtr)positionMs);
-                    }
                 }
                 else
                 {
                     GlobalSystemMediaTransportControlsSession s = GetTargetSmtcSession();
-                    if (s != null) AwaitOp(s.TryChangePlaybackPositionAsync(positionMs * 10000L));
+                    if (s != null)
+                    {
+                        try { AwaitOp(s.TryChangePlaybackPositionAsync(positionMs * 10000L)); }
+                        catch (Exception ex) { AppLogger.Error("MediaService.Seek", ex, 15); }
+                    }
                 }
             }
         }
@@ -394,6 +438,11 @@ namespace NativeNotch.Services
             string appLower = (info.AppName ?? "").ToLowerInvariant();
             if (_lastForegroundProcName.Contains("edge") && appLower == "edge") return true;
             if (_lastForegroundProcName.Contains("chrome") && appLower == "chrome") return true;
+            if (_lastForegroundProcName.Contains("firefox") && appLower == "firefox") return true;
+            if (_lastForegroundProcName.Contains("brave") && appLower == "brave") return true;
+            if (_lastForegroundProcName.Contains("spotify") && appLower == "spotify") return true;
+            if (_lastForegroundProcName.Contains("telegram") && appLower == "telegram") return true;
+            if (_lastForegroundProcName.Contains("vlc") && appLower == "vlc") return true;
             return false;
         }
 
@@ -405,18 +454,33 @@ namespace NativeNotch.Services
                 EnsureManager();
 
                 MediaSnapshot snap = new MediaSnapshot();
-                snap.TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                snap.TimestampMs = nowMs;
 
                 List<MediaSessionInfo> all = new List<MediaSessionInfo>();
+                HashSet<string> seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                // 1. Native PotPlayer session (if open with media)
+                // 1. Native PotPlayer session
                 MediaSessionInfo pot = ReadPotPlayerSession();
-                if (pot != null) all.Add(pot);
+                bool hasNativePot = (pot != null);
+                if (pot != null)
+                {
+                    all.Add(pot);
+                    seenIds.Add(pot.Id);
+                }
 
-                // 2. Windows SMTC sessions (Edge, Chrome, Spotify, Telegram, VLC, etc.)
-                Dictionary<string, GlobalSystemMediaTransportControlsSession> smtcMap = new Dictionary<string, GlobalSystemMediaTransportControlsSession>();
+                // 2. Windows SMTC sessions (deduplicated, excluding closed/stale and duplicate PotPlayer)
+                Dictionary<string, GlobalSystemMediaTransportControlsSession> smtcMap = new Dictionary<string, GlobalSystemMediaTransportControlsSession>(StringComparer.OrdinalIgnoreCase);
+                string smtcCurrentId = null;
                 if (_manager != null)
                 {
+                    try
+                    {
+                        GlobalSystemMediaTransportControlsSession cur = _manager.GetCurrentSession();
+                        if (cur != null) smtcCurrentId = cur.SourceAppUserModelId;
+                    }
+                    catch { }
+
                     IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions = _manager.GetSessions();
                     if (sessions != null)
                     {
@@ -425,84 +489,189 @@ namespace NativeNotch.Services
                             GlobalSystemMediaTransportControlsSession s = sessions[i];
                             try
                             {
+                                string rawId = s.SourceAppUserModelId ?? "";
+                                // Prevent duplicate PotPlayer entry if SMTC plugin is installed
+                                if (hasNativePot && rawId.ToLowerInvariant().Contains("potplayer")) continue;
+                                if (seenIds.Contains(rawId)) continue;
+
                                 MediaSessionInfo info = ReadSmtcSession(s, false);
-                                if (info != null)
-                                {
-                                    all.Add(info);
-                                    if (!smtcMap.ContainsKey(info.Id)) smtcMap[info.Id] = s;
-                                }
+                                if (info == null) continue;
+                                // Filter out closed or empty stale sessions
+                                if (info.Status == "Closed") continue;
+                                if (info.Status == "Stopped" && string.IsNullOrEmpty(info.Title) && string.IsNullOrEmpty(info.Artist) && info.DurationMs <= 0)
+                                    continue;
+
+                                seenIds.Add(info.Id);
+                                all.Add(info);
+                                smtcMap[info.Id] = s;
                             }
-                            catch { }
+                            catch (Exception ex) { AppLogger.Error("MediaService.SessionRead", ex, 60); }
                         }
                     }
                 }
 
-                if (all.Count == 0)
-                {
-                    _lastActiveResolvedId = null;
-                    return snap;
-                }
+                bool isManual;
+                MediaSessionInfo chosen = ResolveActiveSession(all, _lastForegroundProcName, smtcCurrentId, out isManual);
+                if (chosen == null) return snap;
 
-                // Resolve active session with smart priority:
-                // (a) Explicit user selection if still open
-                MediaSessionInfo chosen = null;
-                if (!string.IsNullOrEmpty(_selectedAppId))
-                {
-                    for (int i = 0; i < all.Count; i++)
-                    {
-                        if (string.Equals(all[i].Id, _selectedAppId, StringComparison.OrdinalIgnoreCase))
-                        {
-                            chosen = all[i];
-                            break;
-                        }
-                    }
-                    if (chosen == null) _selectedAppId = null; // app closed
-                }
-
-                // (b) Foreground window media player (e.g. user is watching PotPlayer right now!)
-                if (chosen == null)
-                {
-                    for (int i = 0; i < all.Count; i++)
-                    {
-                        if (MatchesForeground(all[i]))
-                        {
-                            chosen = all[i];
-                            break;
-                        }
-                    }
-                }
-
-                // (c) Actively playing session
-                if (chosen == null)
-                {
-                    for (int i = 0; i < all.Count; i++)
-                    {
-                        if (all[i].Status == "Playing")
-                        {
-                            chosen = all[i];
-                            break;
-                        }
-                    }
-                }
-
-                // (d) First available session
-                if (chosen == null) chosen = all[0];
-
-                // Load thumbnail for chosen SMTC session
+                // Load cached thumbnail for chosen SMTC session
                 if (!chosen.IsNativeWin32 && smtcMap.ContainsKey(chosen.Id))
                 {
                     MediaSessionInfo withThumb = ReadSmtcSession(smtcMap[chosen.Id], true);
-                    if (withThumb != null)
-                    {
-                        chosen.ThumbnailBytes = withThumb.ThumbnailBytes;
-                    }
+                    if (withThumb != null) chosen.ThumbnailBytes = withThumb.ThumbnailBytes;
                 }
 
-                _lastActiveResolvedId = chosen.Id;
+                snap.IsManualSelection = isManual;
                 snap.Sessions = all;
                 snap.Active = chosen;
                 return snap;
             }
+        }
+
+        public MediaSessionInfo ResolveActiveSession(List<MediaSessionInfo> all, string foregroundProcName, string smtcCurrentId, out bool isManual)
+        {
+            isManual = false;
+            _lastForegroundProcName = (foregroundProcName ?? "").ToLowerInvariant();
+
+            HashSet<string> seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (all != null)
+            {
+                for (int i = 0; i < all.Count; i++) seenIds.Add(all[i].Id);
+            }
+
+            List<string> staleKeys = new List<string>();
+            foreach (string k in _lastPlayingTicks.Keys)
+            {
+                if (!seenIds.Contains(k)) staleKeys.Add(k);
+            }
+            for (int i = 0; i < staleKeys.Count; i++) _lastPlayingTicks.Remove(staleKeys[i]);
+            if (_lastPlayingId != null && !seenIds.Contains(_lastPlayingId)) _lastPlayingId = null;
+
+            if (all == null || all.Count == 0)
+            {
+                _manualSelectedId = null;
+                _lastActiveResolvedId = null;
+                _lastPlayingId = null;
+                return null;
+            }
+
+            long nowTicks = DateTime.UtcNow.Ticks;
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i].Status == "Playing")
+                {
+                    if (!_lastPlayingTicks.ContainsKey(all[i].Id))
+                        _lastPlayingTicks[all[i].Id] = nowTicks;
+                }
+                else
+                {
+                    _lastPlayingTicks.Remove(all[i].Id);
+                }
+            }
+
+            // STRICT 5-TIER AUTO-SELECTION PRIORITY:
+            MediaSessionInfo chosen = null;
+
+            // Tier 1: Manual user selection (while still valid)
+            if (!string.IsNullOrEmpty(_manualSelectedId))
+            {
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (string.Equals(all[i].Id, _manualSelectedId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosen = all[i];
+                        isManual = true;
+                        break;
+                    }
+                }
+                if (chosen == null) _manualSelectedId = null;
+            }
+
+            // Tier 2: Playing session in the active Foreground Window
+            if (chosen == null)
+            {
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (all[i].Status == "Playing" && MatchesForeground(all[i]))
+                    {
+                        chosen = all[i];
+                        break;
+                    }
+                }
+            }
+
+            // Tier 3: Last actively playing session (if STILL playing — prevents erratic switching!)
+            if (chosen == null && !string.IsNullOrEmpty(_lastPlayingId))
+            {
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (all[i].Status == "Playing" && string.Equals(all[i].Id, _lastPlayingId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosen = all[i];
+                        break;
+                    }
+                }
+            }
+
+            // Tier 4: Any other actively Playing session (prefer SMTC current if playing, else newest)
+            if (chosen == null)
+            {
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (all[i].Status == "Playing" && !string.IsNullOrEmpty(smtcCurrentId) &&
+                        string.Equals(all[i].Id, smtcCurrentId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosen = all[i];
+                        break;
+                    }
+                }
+                if (chosen == null)
+                {
+                    long bestTicks = -1;
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        if (all[i].Status == "Playing")
+                        {
+                            long t = _lastPlayingTicks.ContainsKey(all[i].Id) ? _lastPlayingTicks[all[i].Id] : 0;
+                            if (chosen == null || t >= bestTicks)
+                            {
+                                bestTicks = t;
+                                chosen = all[i];
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Tier 5: Paused / Stopped session ONLY when NO session anywhere is Playing!
+            if (chosen == null)
+            {
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (MatchesForeground(all[i])) { chosen = all[i]; break; }
+                }
+                if (chosen == null && !string.IsNullOrEmpty(_lastPlayingId))
+                {
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        if (string.Equals(all[i].Id, _lastPlayingId, StringComparison.OrdinalIgnoreCase))
+                        { chosen = all[i]; break; }
+                    }
+                }
+                if (chosen == null && !string.IsNullOrEmpty(_lastActiveResolvedId))
+                {
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        if (string.Equals(all[i].Id, _lastActiveResolvedId, StringComparison.OrdinalIgnoreCase))
+                        { chosen = all[i]; break; }
+                    }
+                }
+                if (chosen == null) chosen = all[0];
+            }
+
+            if (chosen.Status == "Playing") _lastPlayingId = chosen.Id;
+            _lastActiveResolvedId = chosen.Id;
+            return chosen;
         }
 
         private MediaSessionInfo ReadSmtcSession(GlobalSystemMediaTransportControlsSession s, bool includeThumb)
@@ -552,9 +721,7 @@ namespace NativeNotch.Services
                 info.DurationMs = (long)timeline.EndTime.TotalMilliseconds;
                 info.PositionMs = (long)timeline.Position.TotalMilliseconds;
                 if (timeline.LastUpdatedTime != DateTimeOffset.MinValue)
-                {
                     info.LastUpdatedMs = timeline.LastUpdatedTime.ToUnixTimeMilliseconds();
-                }
             }
 
             if (includeThumb && props != null && props.Thumbnail != null)
@@ -566,7 +733,7 @@ namespace NativeNotch.Services
                 else
                 {
                     byte[] bytes = ReadThumbnailBytes(props.Thumbnail);
-                    if (_thumbCache.Count > 32) _thumbCache.Clear();
+                    if (_thumbCache.Count > 24) _thumbCache.Clear();
                     _thumbCache[info.TrackKey] = bytes;
                     info.ThumbnailBytes = bytes;
                 }
@@ -594,8 +761,9 @@ namespace NativeNotch.Services
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLogger.Error("MediaService.Thumb", ex, 60);
                 return null;
             }
         }

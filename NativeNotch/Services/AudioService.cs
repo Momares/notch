@@ -159,10 +159,12 @@ namespace NativeNotch.Services
 
     public class AudioSnapshot
     {
+        public string DeviceId = "";
         public string DeviceName = "Audio Output";
         public int MasterVolume;
         public bool MasterMuted;
         public double MasterPeak;
+        public bool IncludesSessions;
         public List<AudioAppInfo> Sessions = new List<AudioAppInfo>();
     }
 
@@ -170,6 +172,8 @@ namespace NativeNotch.Services
     {
         private readonly object _lock = new object();
         private readonly int _selfPid = Process.GetCurrentProcess().Id;
+        private string _cachedDeviceId = "";
+        private string _cachedDeviceName = "Audio Output";
 
         private static readonly Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
         private static readonly Guid IID_IAudioMeterInformation = new Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064");
@@ -350,11 +354,45 @@ namespace NativeNotch.Services
             finally { Marshal.ReleaseComObject(dev); }
         }
 
-        public AudioSnapshot GetSnapshot()
+        public int AdjustMasterVolume(int deltaPercent)
+        {
+            lock (_lock)
+            {
+                IMMDevice dev = GetDefaultDevice();
+                if (dev == null) return 0;
+                try
+                {
+                    Guid iid = IID_IAudioEndpointVolume;
+                    object obj;
+                    if (dev.Activate(ref iid, 23, IntPtr.Zero, out obj) == 0 && obj != null)
+                    {
+                        IAudioEndpointVolume vol = (IAudioEndpointVolume)obj;
+                        float current = 0f;
+                        vol.GetMasterVolumeLevelScalar(out current);
+                        int curPct = (int)Math.Round(current * 100f);
+                        int nextPct = Math.Max(0, Math.Min(100, curPct + deltaPercent));
+                        Guid ctx = Guid.Empty;
+                        vol.SetMasterVolumeLevelScalar(nextPct / 100f, ref ctx);
+                        if (nextPct > 0) vol.SetMute(false, ref ctx);
+                        Marshal.ReleaseComObject(vol);
+                        return nextPct;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("AudioService.Adjust", ex, 30);
+                }
+                finally { Marshal.ReleaseComObject(dev); }
+                return 0;
+            }
+        }
+
+        public AudioSnapshot GetSnapshot(bool includeSessions)
         {
             lock (_lock)
             {
                 AudioSnapshot snap = new AudioSnapshot();
+                snap.IncludesSessions = includeSessions;
                 Dictionary<int, AudioAppInfo> byPid = new Dictionary<int, AudioAppInfo>();
 
                 IMMDevice dev = GetDefaultDevice();
@@ -362,7 +400,14 @@ namespace NativeNotch.Services
                 {
                     try
                     {
-                        snap.DeviceName = GetDeviceName(dev);
+                        string devId = "";
+                        if (dev.GetId(out devId) == 0 && devId != null) snap.DeviceId = devId;
+                        if (snap.DeviceId != _cachedDeviceId || string.IsNullOrEmpty(_cachedDeviceName))
+                        {
+                            _cachedDeviceId = snap.DeviceId;
+                            _cachedDeviceName = GetDeviceName(dev);
+                        }
+                        snap.DeviceName = _cachedDeviceName;
 
                         Guid iidVol = IID_IAudioEndpointVolume;
                         object objVol;
@@ -376,97 +421,107 @@ namespace NativeNotch.Services
                             Marshal.ReleaseComObject(vol);
                         }
 
-                        Guid iidMeter = IID_IAudioMeterInformation;
-                        object objMeter;
-                        if (dev.Activate(ref iidMeter, 23, IntPtr.Zero, out objMeter) == 0 && objMeter != null)
+                        if (includeSessions)
                         {
-                            IAudioMeterInformation meter = (IAudioMeterInformation)objMeter;
-                            float peak;
-                            if (meter.GetPeakValue(out peak) == 0) snap.MasterPeak = peak;
-                            Marshal.ReleaseComObject(meter);
-                        }
-
-                        Guid iidMgr = IID_IAudioSessionManager2;
-                        object objMgr;
-                        if (dev.Activate(ref iidMgr, 23, IntPtr.Zero, out objMgr) == 0 && objMgr != null)
-                        {
-                            IAudioSessionManager2 mgr = (IAudioSessionManager2)objMgr;
-                            IAudioSessionEnumerator enumerator;
-                            if (mgr.GetSessionEnumerator(out enumerator) == 0 && enumerator != null)
+                            Guid iidMeter = IID_IAudioMeterInformation;
+                            object objMeter;
+                            if (dev.Activate(ref iidMeter, 23, IntPtr.Zero, out objMeter) == 0 && objMeter != null)
                             {
-                                int count;
-                                enumerator.GetCount(out count);
-                                for (int i = 0; i < count; i++)
-                                {
-                                    IAudioSessionControl ctl;
-                                    if (enumerator.GetSession(i, out ctl) == 0 && ctl != null)
-                                    {
-                                        try
-                                        {
-                                            IAudioSessionControl2 ctl2 = ctl as IAudioSessionControl2;
-                                            if (ctl2 == null) continue;
-                                            int state;
-                                            ctl2.GetState(out state);
-                                            if (state == 2) continue;
-
-                                            uint pid;
-                                            ctl2.GetProcessId(out pid);
-                                            bool isSys = (ctl2.IsSystemSoundsSession() == 0) || pid == 0;
-                                            if (isSys || (int)pid == _selfPid) continue;
-
-                                            string dispName = "";
-                                            ctl2.GetDisplayName(out dispName);
-                                            string name = ResolveAppName((int)pid, dispName);
-                                            if (string.IsNullOrEmpty(name)) continue;
-
-                                            float volScalar = 1f;
-                                            bool muted = false;
-                                            ISimpleAudioVolume sav = ctl as ISimpleAudioVolume;
-                                            if (sav != null)
-                                            {
-                                                sav.GetMasterVolume(out volScalar);
-                                                sav.GetMute(out muted);
-                                            }
-
-                                            float peak = 0f;
-                                            IAudioMeterInformation appMeter = ctl as IAudioMeterInformation;
-                                            if (appMeter != null) appMeter.GetPeakValue(out peak);
-
-                                            int ipid = (int)pid;
-                                            if (byPid.ContainsKey(ipid))
-                                            {
-                                                if (peak > byPid[ipid].Peak) byPid[ipid].Peak = peak;
-                                                if (state == 1) byPid[ipid].Active = true;
-                                            }
-                                            else
-                                            {
-                                                byPid[ipid] = new AudioAppInfo {
-                                                    Pid = ipid,
-                                                    Name = name,
-                                                    Volume = (int)Math.Round(volScalar * 100f),
-                                                    Muted = muted,
-                                                    Peak = peak,
-                                                    Active = (state == 1)
-                                                };
-                                            }
-                                        }
-                                        catch { }
-                                        finally { Marshal.ReleaseComObject(ctl); }
-                                    }
-                                }
-                                Marshal.ReleaseComObject(enumerator);
+                                IAudioMeterInformation meter = (IAudioMeterInformation)objMeter;
+                                float peak;
+                                if (meter.GetPeakValue(out peak) == 0) snap.MasterPeak = peak;
+                                Marshal.ReleaseComObject(meter);
                             }
-                            Marshal.ReleaseComObject(mgr);
+
+                            Guid iidMgr = IID_IAudioSessionManager2;
+                            object objMgr;
+                            if (dev.Activate(ref iidMgr, 23, IntPtr.Zero, out objMgr) == 0 && objMgr != null)
+                            {
+                                IAudioSessionManager2 mgr = (IAudioSessionManager2)objMgr;
+                                IAudioSessionEnumerator enumerator;
+                                if (mgr.GetSessionEnumerator(out enumerator) == 0 && enumerator != null)
+                                {
+                                    int count;
+                                    enumerator.GetCount(out count);
+                                    for (int i = 0; i < count; i++)
+                                    {
+                                        IAudioSessionControl ctl;
+                                        if (enumerator.GetSession(i, out ctl) == 0 && ctl != null)
+                                        {
+                                            try
+                                            {
+                                                IAudioSessionControl2 ctl2 = ctl as IAudioSessionControl2;
+                                                if (ctl2 == null) continue;
+                                                int state;
+                                                ctl2.GetState(out state);
+                                                if (state == 2) continue;
+
+                                                uint pid;
+                                                ctl2.GetProcessId(out pid);
+                                                bool isSys = (ctl2.IsSystemSoundsSession() == 0) || pid == 0;
+                                                if (isSys || (int)pid == _selfPid) continue;
+
+                                                string dispName = "";
+                                                ctl2.GetDisplayName(out dispName);
+                                                string name = ResolveAppName((int)pid, dispName);
+                                                if (string.IsNullOrEmpty(name)) continue;
+
+                                                float volScalar = 1f;
+                                                bool muted = false;
+                                                ISimpleAudioVolume sav = ctl as ISimpleAudioVolume;
+                                                if (sav != null)
+                                                {
+                                                    sav.GetMasterVolume(out volScalar);
+                                                    sav.GetMute(out muted);
+                                                }
+
+                                                float peak = 0f;
+                                                IAudioMeterInformation appMeter = ctl as IAudioMeterInformation;
+                                                if (appMeter != null) appMeter.GetPeakValue(out peak);
+
+                                                int ipid = (int)pid;
+                                                if (byPid.ContainsKey(ipid))
+                                                {
+                                                    if (peak > byPid[ipid].Peak) byPid[ipid].Peak = peak;
+                                                    if (state == 1) byPid[ipid].Active = true;
+                                                }
+                                                else
+                                                {
+                                                    byPid[ipid] = new AudioAppInfo {
+                                                        Pid = ipid,
+                                                        Name = name,
+                                                        Volume = (int)Math.Round(volScalar * 100f),
+                                                        Muted = muted,
+                                                        Peak = peak,
+                                                        Active = (state == 1)
+                                                    };
+                                                }
+                                            }
+                                            catch (Exception ex) { AppLogger.Error("AudioService.Session", ex, 60); }
+                                            finally { Marshal.ReleaseComObject(ctl); }
+                                        }
+                                    }
+                                    Marshal.ReleaseComObject(enumerator);
+                                }
+                                Marshal.ReleaseComObject(mgr);
+                            }
                         }
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Error("AudioService.Snapshot", ex, 30);
                     }
                     finally { Marshal.ReleaseComObject(dev); }
                 }
 
-                snap.Sessions.AddRange(byPid.Values);
-                snap.Sessions.Sort(delegate(AudioAppInfo a, AudioAppInfo b) {
-                    if (a.Active != b.Active) return b.Active.CompareTo(a.Active);
-                    return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-                });
+                if (includeSessions)
+                {
+                    snap.Sessions.AddRange(byPid.Values);
+                    snap.Sessions.Sort(delegate(AudioAppInfo a, AudioAppInfo b) {
+                        if (a.Active != b.Active) return b.Active.CompareTo(a.Active);
+                        return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                    });
+                }
                 return snap;
             }
         }
@@ -477,23 +532,25 @@ namespace NativeNotch.Services
                 return displayName;
             try
             {
-                Process p = Process.GetProcessById(pid);
-                if (p != null)
+                using (Process p = Process.GetProcessById(pid))
                 {
-                    string pname = p.ProcessName;
-                    string lower = pname.ToLowerInvariant();
-                    if (lower == "chrome") return "Google Chrome";
-                    if (lower == "msedge") return "Microsoft Edge";
-                    if (lower == "firefox") return "Firefox";
-                    if (lower == "brave") return "Brave";
-                    if (lower == "spotify") return "Spotify";
-                    if (lower == "telegram") return "Telegram";
-                    if (lower == "discord") return "Discord";
-                    if (lower == "vlc") return "VLC Media Player";
-                    if (lower.StartsWith("potplayer")) return "PotPlayer";
-                    if (lower == "whatsapp") return "WhatsApp";
-                    if (lower == "code") return "VS Code";
-                    if (pname.Length > 0) return char.ToUpperInvariant(pname[0]) + pname.Substring(1);
+                    if (p != null)
+                    {
+                        string pname = p.ProcessName;
+                        string lower = pname.ToLowerInvariant();
+                        if (lower == "chrome") return "Google Chrome";
+                        if (lower == "msedge") return "Microsoft Edge";
+                        if (lower == "firefox") return "Firefox";
+                        if (lower == "brave") return "Brave";
+                        if (lower == "spotify") return "Spotify";
+                        if (lower == "telegram") return "Telegram";
+                        if (lower == "discord") return "Discord";
+                        if (lower == "vlc") return "VLC Media Player";
+                        if (lower.StartsWith("potplayer")) return "PotPlayer";
+                        if (lower == "whatsapp") return "WhatsApp";
+                        if (lower == "code") return "VS Code";
+                        if (pname.Length > 0) return char.ToUpperInvariant(pname[0]) + pname.Substring(1);
+                    }
                 }
             }
             catch { }

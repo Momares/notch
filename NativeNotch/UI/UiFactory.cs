@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Media;
 using System.Reflection;
@@ -7,53 +8,195 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using NativeNotch.Services;
 
 namespace NativeNotch.UI
 {
     public static class Theme
     {
-        public static readonly SolidColorBrush Obsidian = Freeze(Color.FromArgb(250, 21, 23, 24));
-        public static readonly LinearGradientBrush ShellBg = MakeShellBg();
-        public static readonly LinearGradientBrush LaserEdgeBrush = MakeLaserEdge();
-        public static readonly SolidColorBrush Surface = Freeze(Color.FromArgb(255, 24, 33, 34));
-        public static readonly SolidColorBrush SurfaceHover = Freeze(Color.FromArgb(255, 31, 45, 47));
-        public static readonly SolidColorBrush SurfaceSoft = Freeze(Color.FromArgb(24, 31, 181, 202));
-        public static readonly SolidColorBrush BorderHairline = Freeze(Color.FromArgb(52, 62, 130, 140));
-        public static readonly SolidColorBrush BorderStrong = Freeze(Color.FromArgb(115, 31, 181, 202));
-        public static readonly SolidColorBrush TextPrimary = Freeze(Color.FromRgb(236, 246, 248));
-        public static readonly SolidColorBrush TextSecondary = Freeze(Color.FromRgb(155, 181, 185));
-        public static readonly SolidColorBrush TextMuted = Freeze(Color.FromRgb(130, 160, 164));
-        public static readonly SolidColorBrush AccentDarkText = Freeze(Color.FromRgb(11, 18, 19));
-        public static readonly SolidColorBrush FridayText = Freeze(Color.FromRgb(252, 165, 165));
-        public static readonly SolidColorBrush DangerText = Freeze(Color.FromRgb(248, 113, 113));
-        public static readonly SolidColorBrush DangerBg = Freeze(Color.FromArgb(34, 248, 113, 113));
-        public static readonly SolidColorBrush TrackBg = Freeze(Color.FromArgb(46, 155, 181, 185));
-        public static readonly SolidColorBrush PeakFill = Freeze(Color.FromArgb(68, 31, 181, 202));
+        public static event Action Changed;
+
+        public static string CurrentThemeName { get; private set; }
+        public static bool IsLight { get; private set; }
+
+        public static SolidColorBrush Obsidian { get; private set; }
+        public static Brush ShellBg { get; private set; }
+        public static Brush LaserEdgeBrush { get; private set; }
+        public static SolidColorBrush Surface { get; private set; }
+        public static SolidColorBrush SurfaceHover { get; private set; }
+        public static SolidColorBrush SurfaceSoft { get; private set; }
+        public static SolidColorBrush BorderHairline { get; private set; }
+        public static SolidColorBrush BorderStrong { get; private set; }
+        public static SolidColorBrush TextPrimary { get; private set; }
+        public static SolidColorBrush TextSecondary { get; private set; }
+        public static SolidColorBrush TextMuted { get; private set; }
+        public static SolidColorBrush AccentDarkText { get; private set; }
+        public static SolidColorBrush FridayText { get; private set; }
+        public static SolidColorBrush DangerText { get; private set; }
+        public static SolidColorBrush DangerBg { get; private set; }
+        public static SolidColorBrush SuccessText { get; private set; }
+        public static SolidColorBrush SuccessBg { get; private set; }
+        public static SolidColorBrush TrackBg { get; private set; }
+        public static SolidColorBrush PeakFill { get; private set; }
+        public static Color AccentColor { get; private set; }
+        public static SolidColorBrush AccentBrush { get; private set; }
+        public static SolidColorBrush AccentSoftBg { get; private set; }
+        public static SolidColorBrush AccentBorder { get; private set; }
+
         public static readonly Color DefaultAccentColor = Color.FromRgb(31, 181, 202);
         public static readonly FontFamily UiFont = LoadEmbeddedVazirmatn();
 
-        private static LinearGradientBrush MakeShellBg()
+        static Theme()
         {
-            LinearGradientBrush b = new LinearGradientBrush();
-            b.StartPoint = new Point(0, 0);
-            b.EndPoint = new Point(0, 1);
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(250, 21, 24, 24), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(250, 23, 31, 32), 0.65));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(252, 24, 39, 41), 1.0));
-            b.Freeze();
-            return b;
+            ApplyTheme("teal", "#1FB5CA");
         }
 
-        private static LinearGradientBrush MakeLaserEdge()
+        public static Color ParseHexColor(string hex, Color fallback)
         {
-            LinearGradientBrush b = new LinearGradientBrush();
-            b.StartPoint = new Point(0, 0.5);
-            b.EndPoint = new Point(1, 0.5);
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(40, 26, 98, 107), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(190, 29, 140, 154), 0.28));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(255, 31, 181, 202), 0.62));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(255, 31, 198, 220), 0.82));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(50, 26, 98, 107), 1.0));
+            if (string.IsNullOrWhiteSpace(hex)) return fallback;
+            string s = hex.Trim().TrimStart('#');
+            if (s.Length == 6)
+            {
+                try
+                {
+                    byte r = byte.Parse(s.Substring(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                    byte g = byte.Parse(s.Substring(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                    byte b = byte.Parse(s.Substring(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                    return Color.FromRgb(r, g, b);
+                }
+                catch { }
+            }
+            return fallback;
+        }
+
+        public static string ToHex(Color c)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B);
+        }
+
+        private static double RelativeLuminance(Color c)
+        {
+            double r = c.R / 255.0; r = r <= 0.03928 ? r / 12.92 : Math.Pow((r + 0.055) / 1.055, 2.4);
+            double g = c.G / 255.0; g = g <= 0.03928 ? g / 12.92 : Math.Pow((g + 0.055) / 1.055, 2.4);
+            double b = c.B / 255.0; b = b <= 0.03928 ? b / 12.92 : Math.Pow((b + 0.055) / 1.055, 2.4);
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        }
+
+        public static void ApplyTheme(string themeName, string accentHex)
+        {
+            string t = string.IsNullOrEmpty(themeName) ? "teal" : themeName.ToLowerInvariant();
+            if (t != "teal" && t != "black" && t != "glass" && t != "light") t = "teal";
+            CurrentThemeName = t;
+            IsLight = (t == "light");
+
+            Color acc = ParseHexColor(accentHex, DefaultAccentColor);
+            AccentColor = acc;
+            AccentBrush = Freeze(acc);
+            AccentSoftBg = Freeze(Color.FromArgb((byte)(IsLight ? 36 : 34), acc.R, acc.G, acc.B));
+            AccentBorder = Freeze(Color.FromArgb((byte)(IsLight ? 140 : 120), acc.R, acc.G, acc.B));
+
+            double lum = RelativeLuminance(acc);
+            AccentDarkText = lum > 0.34
+                ? Freeze(Color.FromRgb(10, 16, 18))
+                : Freeze(Color.FromRgb(255, 255, 255));
+
+            SuccessText = IsLight ? Freeze(Color.FromRgb(5, 122, 85)) : Freeze(Color.FromRgb(52, 211, 153));
+            SuccessBg = Freeze(Color.FromArgb(36, 16, 185, 129));
+            DangerText = IsLight ? Freeze(Color.FromRgb(200, 30, 30)) : Freeze(Color.FromRgb(248, 113, 113));
+            DangerBg = Freeze(Color.FromArgb(34, 248, 113, 113));
+
+            if (t == "black")
+            {
+                Obsidian = Freeze(Color.FromArgb(254, 5, 5, 6));
+                ShellBg = Freeze(Color.FromArgb(254, 6, 6, 8));
+                Surface = Freeze(Color.FromArgb(255, 18, 18, 21));
+                SurfaceHover = Freeze(Color.FromArgb(255, 30, 30, 36));
+                SurfaceSoft = Freeze(Color.FromArgb(20, 255, 255, 255));
+                BorderHairline = Freeze(Color.FromArgb(34, 255, 255, 255));
+                BorderStrong = Freeze(Color.FromArgb(72, 255, 255, 255));
+                TextPrimary = Freeze(Color.FromRgb(246, 246, 248));
+                TextSecondary = Freeze(Color.FromRgb(176, 176, 186));
+                TextMuted = Freeze(Color.FromRgb(140, 140, 152));
+                FridayText = Freeze(Color.FromRgb(252, 165, 165));
+                TrackBg = Freeze(Color.FromArgb(44, 255, 255, 255));
+                PeakFill = Freeze(Color.FromArgb(64, acc.R, acc.G, acc.B));
+                LaserEdgeBrush = MakeLaserEdge(acc, 165);
+            }
+            else if (t == "glass")
+            {
+                Obsidian = Freeze(Color.FromArgb(196, 16, 20, 24));
+                LinearGradientBrush gbg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+                gbg.GradientStops.Add(new GradientStop(Color.FromArgb(202, 22, 28, 34), 0.0));
+                gbg.GradientStops.Add(new GradientStop(Color.FromArgb(186, 14, 19, 24), 1.0));
+                gbg.Freeze();
+                ShellBg = gbg;
+                Surface = Freeze(Color.FromArgb(156, 28, 36, 44));
+                SurfaceHover = Freeze(Color.FromArgb(195, 42, 54, 64));
+                SurfaceSoft = Freeze(Color.FromArgb(34, 255, 255, 255));
+                BorderHairline = Freeze(Color.FromArgb(62, 255, 255, 255));
+                BorderStrong = Freeze(Color.FromArgb(120, 255, 255, 255));
+                TextPrimary = Freeze(Color.FromRgb(248, 251, 253));
+                TextSecondary = Freeze(Color.FromRgb(194, 210, 220));
+                TextMuted = Freeze(Color.FromRgb(156, 176, 190));
+                FridayText = Freeze(Color.FromRgb(253, 175, 175));
+                TrackBg = Freeze(Color.FromArgb(56, 255, 255, 255));
+                PeakFill = Freeze(Color.FromArgb(78, acc.R, acc.G, acc.B));
+                LaserEdgeBrush = MakeLaserEdge(acc, 210);
+            }
+            else if (t == "light")
+            {
+                Obsidian = Freeze(Color.FromArgb(248, 245, 247, 250));
+                LinearGradientBrush lbg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+                lbg.GradientStops.Add(new GradientStop(Color.FromArgb(250, 250, 251, 253), 0.0));
+                lbg.GradientStops.Add(new GradientStop(Color.FromArgb(250, 238, 242, 246), 1.0));
+                lbg.Freeze();
+                ShellBg = lbg;
+                Surface = Freeze(Color.FromArgb(255, 255, 255, 255));
+                SurfaceHover = Freeze(Color.FromArgb(255, 230, 236, 242));
+                SurfaceSoft = Freeze(Color.FromArgb(20, 15, 23, 42));
+                BorderHairline = Freeze(Color.FromArgb(32, 15, 23, 42));
+                BorderStrong = Freeze(Color.FromArgb(72, 15, 23, 42));
+                TextPrimary = Freeze(Color.FromRgb(17, 24, 39));
+                TextSecondary = Freeze(Color.FromRgb(71, 85, 105));
+                TextMuted = Freeze(Color.FromRgb(100, 116, 139));
+                FridayText = Freeze(Color.FromRgb(185, 28, 28));
+                TrackBg = Freeze(Color.FromArgb(36, 15, 23, 42));
+                PeakFill = Freeze(Color.FromArgb(62, acc.R, acc.G, acc.B));
+                LaserEdgeBrush = MakeLaserEdge(acc, 235);
+            }
+            else // "teal" — user's signature petroleum-teal slate
+            {
+                Obsidian = Freeze(Color.FromArgb(250, 21, 23, 24));
+                LinearGradientBrush sbg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+                sbg.GradientStops.Add(new GradientStop(Color.FromArgb(250, 21, 24, 24), 0.0));
+                sbg.GradientStops.Add(new GradientStop(Color.FromArgb(250, 23, 31, 32), 0.65));
+                sbg.GradientStops.Add(new GradientStop(Color.FromArgb(252, 24, 39, 41), 1.0));
+                sbg.Freeze();
+                ShellBg = sbg;
+                Surface = Freeze(Color.FromArgb(255, 24, 33, 34));
+                SurfaceHover = Freeze(Color.FromArgb(255, 31, 45, 47));
+                SurfaceSoft = Freeze(Color.FromArgb(24, acc.R, acc.G, acc.B));
+                BorderHairline = Freeze(Color.FromArgb(52, 62, 130, 140));
+                BorderStrong = Freeze(Color.FromArgb(115, acc.R, acc.G, acc.B));
+                TextPrimary = Freeze(Color.FromRgb(236, 246, 248));
+                TextSecondary = Freeze(Color.FromRgb(155, 181, 185));
+                TextMuted = Freeze(Color.FromRgb(130, 160, 164));
+                FridayText = Freeze(Color.FromRgb(252, 165, 165));
+                TrackBg = Freeze(Color.FromArgb(46, 155, 181, 185));
+                PeakFill = Freeze(Color.FromArgb(68, acc.R, acc.G, acc.B));
+                LaserEdgeBrush = MakeLaserEdge(acc, 255);
+            }
+
+            if (Changed != null) Changed();
+        }
+
+        private static LinearGradientBrush MakeLaserEdge(Color acc, byte peakAlpha)
+        {
+            LinearGradientBrush b = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(35, acc.R, acc.G, acc.B), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(peakAlpha * 0.72), acc.R, acc.G, acc.B), 0.28));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(peakAlpha, acc.R, acc.G, acc.B), 0.68));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(45, acc.R, acc.G, acc.B), 1.0));
             b.Freeze();
             return b;
         }
@@ -107,7 +250,10 @@ namespace NativeNotch.UI
                     return new FontFamily(baseUri, "./#Vazirmatn, Segoe UI");
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLogger.Error("Theme.FontLoad", ex, 60);
+            }
             return new FontFamily("Segoe UI, Tahoma");
         }
 
@@ -130,6 +276,7 @@ namespace NativeNotch.UI
             p.Height = size;
             p.Stretch = Stretch.Uniform;
             p.SnapsToDevicePixels = false;
+            p.IsHitTestVisible = false;
             if (strokeOnly)
             {
                 p.Stroke = fill;
@@ -160,10 +307,22 @@ namespace NativeNotch.UI
         public const string ChevronRight = "M9.5,6 L15.5,12 L9.5,18";
         public const string ChevronLeft = "M14.5,6 L8.5,12 L14.5,18";
         public const string Battery = "M2.5,7 H19.5 V17 H2.5 Z M21,10.2 V13.8";
+        public const string Bolt = "M13,2.5 L5.5,13 H11.5 L10.5,21.5 L18.5,10.5 H12.5 Z";
+        public const string Headphones = "M4,13 V11 A8,8 0 0 1 20,11 V13 M4,13 H6.5 A1.5,1.5 0 0 1 8,14.5 V17.5 A1.5,1.5 0 0 1 6.5,19 H5 A2,2 0 0 1 3,17 V14 A1,1 0 0 1 4,13 Z M20,13 H17.5 A1.5,1.5 0 0 0 16,14.5 V17.5 A1.5,1.5 0 0 0 17.5,19 H19 A2,2 0 0 0 21,17 V14 A1,1 0 0 0 20,13 Z";
         public const string CheckList = "M4,7 L6.2,9.2 L10,5.2 M13,7.5 H20 M4,13 L6.2,15.2 L10,11.2 M13,13.5 H20 M4,19 H20";
         public const string Check = "M5,12.5 L9.8,17.2 L19,7.5";
         public const string CloseX = "M6.5,6.5 L17.5,17.5 M17.5,6.5 L6.5,17.5";
         public const string Plus = "M12,5 V19 M5,12 H19";
+        public const string Tools = "M4,4 H10 V10 H4 Z M14,4 H20 V10 H14 Z M4,14 H10 V20 H4 Z M14,14 H20 V20 H14 Z";
+        public const string Folder = "M3,6.5 C3,5.4 3.9,4.5 5,4.5 H9.5 L11.5,6.8 H19 C20.1,6.8 21,7.7 21,8.8 V17.5 C21,18.6 20.1,19.5 19,19.5 H5 C3.9,19.5 3,18.6 3,17.5 Z";
+        public const string ClipboardIcon = "M9,3.5 H15 V6 H9 Z M6.5,5 H5 C4.2,5 3.5,5.7 3.5,6.5 V19.5 C3.5,20.3 4.2,21 5,21 H19 C19.8,21 20.5,20.3 20.5,19.5 V6.5 C20.5,5.7 19.8,5 19,5 H17.5";
+        public const string Rocket = "M4.5,16.5 C3,17.8 3,20.5 3,20.5 C3,20.5 5.7,20.5 7,19 C7.7,18.3 7.7,17.2 7,16.5 C6.3,15.8 5.2,15.8 4.5,16.5 Z M12,15 L9,12 C10.4,8.6 13.7,5.2 20,4 C18.8,10.3 15.4,13.6 12,15 Z";
+        public const string Copy = "M8,8 H19 V19 H8 Z M5,16 H4 V4 H16 V5";
+        public const string Edit = "M4,20 H8 L18.5,9.5 L14.5,5.5 L4,16 Z";
+        public const string External = "M14,4 H20 V10 M10,14 L20,4 M18,13 V19 H5 V6 H11";
+        public const string Bell = "M18,8 A6,6 0 0 0 6,8 C6,15 3,17 3,17 H21 C21,17 18,15 18,8 Z M10.3,20 A2,2 0 0 0 13.7,20";
+        public const string Download = "M12,4 V15 M7,11 L12,16 L17,11 M4,19 H20";
+        public const string KeyCap = "M4,5 H20 V19 H4 Z M8,14 L12,9 L16,14 H8 Z";
     }
 
     public class NotchTextInput : Border
@@ -213,6 +372,15 @@ namespace NativeNotch.UI
             g.Children.Add(Box);
             Child = g;
         }
+
+        public void ApplyTheme()
+        {
+            Background = Theme.Obsidian;
+            BorderBrush = Box.IsFocused ? Theme.BorderStrong : Theme.BorderHairline;
+            Placeholder.Foreground = Theme.TextMuted;
+            Box.Foreground = Theme.TextPrimary;
+            Box.CaretBrush = Theme.TextPrimary;
+        }
     }
 
     public class NotchButton : Border
@@ -220,20 +388,24 @@ namespace NativeNotch.UI
         public event Action Clicked;
         private Brush _normalBg;
         private Brush _hoverBg;
+        private Brush _normalBorder;
         private bool _isEnabled = true;
 
         public NotchButton(UIElement content, double width, double height, double radius, Brush normalBg, Brush hoverBg, Brush borderBrush)
         {
             _normalBg = normalBg;
             _hoverBg = hoverBg;
+            _normalBorder = borderBrush ?? Brushes.Transparent;
             if (width > 0) Width = width;
             if (height > 0) Height = height;
             CornerRadius = new CornerRadius(radius);
             Background = normalBg;
-            BorderBrush = borderBrush ?? Brushes.Transparent;
+            BorderBrush = _normalBorder;
             BorderThickness = new Thickness(borderBrush != null ? 1 : 0);
             Cursor = Cursors.Hand;
             SnapsToDevicePixels = true;
+            Focusable = true;
+            FocusVisualStyle = null;
 
             if (content != null)
             {
@@ -241,6 +413,23 @@ namespace NativeNotch.UI
                 Child = content;
             }
 
+            GotKeyboardFocus += delegate {
+                if (!_isEnabled) return;
+                BorderBrush = Theme.AccentBrush;
+                BorderThickness = new Thickness(1.6);
+            };
+            LostKeyboardFocus += delegate {
+                BorderBrush = _normalBorder;
+                BorderThickness = new Thickness(_normalBorder != Brushes.Transparent ? 1 : 0);
+            };
+            KeyDown += delegate(object s, KeyEventArgs e) {
+                if (!_isEnabled) return;
+                if (e.Key == Key.Enter || e.Key == Key.Space)
+                {
+                    e.Handled = true;
+                    if (Clicked != null) Clicked();
+                }
+            };
             MouseEnter += delegate { if (_isEnabled) Background = _hoverBg; };
             MouseLeave += delegate { Background = _normalBg; Opacity = _isEnabled ? 1.0 : 0.38; };
             MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) {
@@ -270,8 +459,14 @@ namespace NativeNotch.UI
         {
             _normalBg = normalBg;
             _hoverBg = hoverBg;
+            _normalBorder = borderBrush ?? Brushes.Transparent;
             Background = IsMouseOver && _isEnabled ? hoverBg : normalBg;
-            if (borderBrush != null)
+            if (IsKeyboardFocused)
+            {
+                BorderBrush = Theme.AccentBrush;
+                BorderThickness = new Thickness(1.6);
+            }
+            else if (borderBrush != null)
             {
                 BorderBrush = borderBrush;
                 BorderThickness = new Thickness(1);
@@ -301,8 +496,8 @@ namespace NativeNotch.UI
         private readonly Border _peakBar;
         private readonly Border _fillBar;
         private readonly Ellipse _thumb;
-        private double _value = 0; // 0..1
-        private double _peak = 0;  // 0..1
+        private double _value = 0;
+        private double _peak = 0;
         private bool _dragging = false;
         private bool _enabled = true;
 
@@ -343,7 +538,7 @@ namespace NativeNotch.UI
             _thumb.Width = 12;
             _thumb.Height = 12;
             _thumb.Fill = Brushes.White;
-            _thumb.Stroke = Theme.Freeze(Color.FromArgb(110, 0, 0, 0));
+            _thumb.Stroke = Theme.Freeze(Color.FromArgb(120, 0, 0, 0));
             _thumb.StrokeThickness = 1;
             _thumb.HorizontalAlignment = HorizontalAlignment.Left;
             _thumb.VerticalAlignment = VerticalAlignment.Center;
@@ -358,6 +553,13 @@ namespace NativeNotch.UI
             MouseLeftButtonDown += OnDown;
             MouseMove += OnMove;
             MouseLeftButtonUp += OnUp;
+        }
+
+        public void ApplyTheme(Brush fillBrush)
+        {
+            _track.Background = Theme.TrackBg;
+            _peakBar.Background = Theme.PeakFill;
+            _fillBar.Background = fillBrush;
         }
 
         public void SetFillBrush(Brush b)
@@ -439,7 +641,6 @@ namespace NativeNotch.UI
         {
             try
             {
-                // Generate a soft 450ms harmonic sine chime WAV in memory (zero external files)
                 int sampleRate = 22050;
                 double durationSec = 0.55;
                 int samples = (int)(sampleRate * durationSec);
@@ -451,8 +652,8 @@ namespace NativeNotch.UI
                     bw.Write(36 + dataLen);
                     bw.Write(new char[] { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' });
                     bw.Write(16);
-                    bw.Write((short)1); // PCM
-                    bw.Write((short)1); // Mono
+                    bw.Write((short)1);
+                    bw.Write((short)1);
                     bw.Write(sampleRate);
                     bw.Write(sampleRate * 2);
                     bw.Write((short)2);
@@ -478,8 +679,9 @@ namespace NativeNotch.UI
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLogger.Error("SoundChime", ex, 60);
                 try { SystemSounds.Asterisk.Play(); } catch { }
             }
         }

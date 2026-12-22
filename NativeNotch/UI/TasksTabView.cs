@@ -16,8 +16,6 @@ namespace NativeNotch.UI
         private readonly Action _onInputFocus;
 
         private bool _isFa = true;
-        private Color _accentColor = Theme.DefaultAccentColor;
-        private SolidColorBrush _accentBrush = Theme.Freeze(Theme.DefaultAccentColor);
         private string _activeTimeboxId = null;
 
         // New Todo composer state
@@ -26,6 +24,10 @@ namespace NativeNotch.UI
         private int _slotOffsetSteps = 0; // 0 = no time slot, 1..6 = next 30-min slots
 
         // UI references
+        private Border _todoCard;
+        private Border _habitCard;
+        private NotchButton _addTodoBtn;
+        private NotchButton _addHabitBtn;
         private TextBlock _todoHeaderTitle;
         private TextBlock _todoCountLabel;
         private NotchButton _clearDoneBtn;
@@ -54,13 +56,13 @@ namespace NativeNotch.UI
             ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
             ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
 
-            Border todoCard = BuildTodoColumn();
-            Grid.SetColumn(todoCard, 0);
-            Children.Add(todoCard);
+            _todoCard = BuildTodoColumn();
+            Grid.SetColumn(_todoCard, 0);
+            Children.Add(_todoCard);
 
-            Border habitCard = BuildHabitColumn();
-            Grid.SetColumn(habitCard, 2);
-            Children.Add(habitCard);
+            _habitCard = BuildHabitColumn();
+            Grid.SetColumn(_habitCard, 2);
+            Children.Add(_habitCard);
 
             RefreshAll();
         }
@@ -125,10 +127,10 @@ namespace NativeNotch.UI
             Grid.SetColumn(_todoInput, 0);
             inputRow.Children.Add(_todoInput);
 
-            NotchButton addTodoBtn = new NotchButton(Icons.Make(Icons.Plus, 13, Theme.Obsidian, true), 28, 28, 8, _accentBrush, _accentBrush, null);
-            addTodoBtn.Clicked += SubmitNewTodo;
-            Grid.SetColumn(addTodoBtn, 2);
-            inputRow.Children.Add(addTodoBtn);
+            _addTodoBtn = new NotchButton(Icons.Make(Icons.Plus, 13, Theme.AccentDarkText, true), 28, 28, 8, Theme.AccentBrush, Theme.AccentBrush, null);
+            _addTodoBtn.Clicked += SubmitNewTodo;
+            Grid.SetColumn(_addTodoBtn, 2);
+            inputRow.Children.Add(_addTodoBtn);
 
             // Timeboxing quick chips
             StackPanel tbRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -226,10 +228,10 @@ namespace NativeNotch.UI
             Grid.SetColumn(_habitInput, 0);
             inputRow.Children.Add(_habitInput);
 
-            NotchButton addHabitBtn = new NotchButton(Icons.Make(Icons.Plus, 13, Theme.TextPrimary, true), 28, 28, 8, Theme.SurfaceHover, Theme.BorderStrong, Theme.BorderHairline);
-            addHabitBtn.Clicked += SubmitNewHabit;
-            Grid.SetColumn(addHabitBtn, 2);
-            inputRow.Children.Add(addHabitBtn);
+            _addHabitBtn = new NotchButton(Icons.Make(Icons.Plus, 13, Theme.TextPrimary, true), 28, 28, 8, Theme.SurfaceHover, Theme.BorderStrong, Theme.BorderHairline);
+            _addHabitBtn.Clicked += SubmitNewHabit;
+            Grid.SetColumn(_addHabitBtn, 2);
+            inputRow.Children.Add(_addHabitBtn);
             Grid.SetRow(inputRow, 1);
             g.Children.Add(inputRow);
 
@@ -310,10 +312,28 @@ namespace NativeNotch.UI
             RefreshAll();
         }
 
-        public void SetAccent(Color color, SolidColorBrush brush)
+        public void ApplyTheme()
         {
-            _accentColor = color;
-            _accentBrush = brush;
+            _todoCard.Background = Theme.Surface;
+            _todoCard.BorderBrush = Theme.BorderHairline;
+            _habitCard.Background = Theme.Surface;
+            _habitCard.BorderBrush = Theme.BorderHairline;
+            _todoHeaderTitle.Foreground = Theme.TextPrimary;
+            _todoCountLabel.Foreground = Theme.TextMuted;
+            _clearDoneLbl.Foreground = Theme.TextSecondary;
+            _clearDoneBtn.SetColors(Brushes.Transparent, Theme.SurfaceHover, Theme.BorderHairline);
+            _todoInput.ApplyTheme();
+            _addTodoBtn.SetColors(Theme.AccentBrush, Theme.AccentBrush, null);
+            _addTodoBtn.Child = Icons.Make(Icons.Plus, 13, Theme.AccentDarkText, true);
+            _todoEmptyText.Foreground = Theme.TextMuted;
+
+            _habitHeaderTitle.Foreground = Theme.TextPrimary;
+            _habitCountLabel.Foreground = Theme.TextSecondary;
+            _habitInput.ApplyTheme();
+            _addHabitBtn.SetColors(Theme.SurfaceHover, Theme.BorderStrong, Theme.BorderHairline);
+            _addHabitBtn.Child = Icons.Make(Icons.Plus, 13, Theme.TextPrimary, true);
+            _habitEmptyText.Foreground = Theme.TextMuted;
+
             UpdateComposerChips();
             RefreshAll();
         }
@@ -327,8 +347,6 @@ namespace NativeNotch.UI
         private void UpdateComposerChips()
         {
             int mins = DurationPresets[_newDurationIdx];
-            SolidColorBrush onBg = Theme.Freeze(Color.FromArgb(34, _accentColor.R, _accentColor.G, _accentColor.B));
-            SolidColorBrush onBorder = Theme.Freeze(Color.FromArgb(120, _accentColor.R, _accentColor.G, _accentColor.B));
 
             if (mins > 0)
             {
@@ -336,7 +354,7 @@ namespace NativeNotch.UI
                     ? "تایم‌باکس: " + JalaliHelper.ToFaDigits(mins.ToString()) + " دقیقه"
                     : "Box: " + mins + "m";
                 _durChipLbl.Foreground = Theme.TextPrimary;
-                _durChipBtn.SetColors(onBg, Theme.SurfaceHover, onBorder);
+                _durChipBtn.SetColors(Theme.AccentSoftBg, Theme.SurfaceHover, Theme.AccentBorder);
             }
             else
             {
@@ -350,7 +368,7 @@ namespace NativeNotch.UI
             {
                 _slotChipLbl.Text = _isFa ? "ساعت " + JalaliHelper.ToFaDigits(slot) : "@ " + slot;
                 _slotChipLbl.Foreground = Theme.TextPrimary;
-                _slotChipBtn.SetColors(onBg, Theme.SurfaceHover, onBorder);
+                _slotChipBtn.SetColors(Theme.AccentSoftBg, Theme.SurfaceHover, Theme.AccentBorder);
             }
             else
             {
@@ -398,15 +416,10 @@ namespace NativeNotch.UI
         {
             string id = item.Id;
             bool isRunningBox = (!string.IsNullOrEmpty(_activeTimeboxId) && _activeTimeboxId == item.Id);
-            SolidColorBrush rowBorder = isRunningBox
-                ? Theme.Freeze(Color.FromArgb(130, _accentColor.R, _accentColor.G, _accentColor.B))
-                : Theme.Freeze(Color.FromArgb(18, 255, 255, 255));
 
             Border row = new Border {
-                Background = isRunningBox
-                    ? Theme.Freeze(Color.FromArgb(24, _accentColor.R, _accentColor.G, _accentColor.B))
-                    : Theme.Freeze(Color.FromArgb(12, 255, 255, 255)),
-                BorderBrush = rowBorder,
+                Background = isRunningBox ? Theme.AccentSoftBg : Theme.Obsidian,
+                BorderBrush = isRunningBox ? Theme.AccentBorder : Theme.BorderHairline,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(7, 5, 7, 5),
@@ -419,12 +432,12 @@ namespace NativeNotch.UI
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // play + del
 
             // Checkbox
-            UIElement checkContent = item.Done ? (UIElement)Icons.Make(Icons.Check, 11, Theme.Obsidian, true) : null;
+            UIElement checkContent = item.Done ? (UIElement)Icons.Make(Icons.Check, 11, Theme.AccentDarkText, true) : null;
             NotchButton chk = new NotchButton(
                 checkContent, 18, 18, 9,
-                item.Done ? _accentBrush : Brushes.Transparent,
-                item.Done ? _accentBrush : Theme.SurfaceHover,
-                item.Done ? _accentBrush : Theme.BorderStrong
+                item.Done ? Theme.AccentBrush : Brushes.Transparent,
+                item.Done ? Theme.AccentBrush : Theme.SurfaceHover,
+                item.Done ? Theme.AccentBrush : Theme.BorderStrong
             );
             chk.VerticalAlignment = VerticalAlignment.Center;
             chk.Margin = new Thickness(0, 0, 7, 0);
@@ -462,7 +475,7 @@ namespace NativeNotch.UI
                 TextBlock metaTb = new TextBlock {
                     Text = meta,
                     FontSize = 9.5,
-                    Foreground = isRunningBox ? _accentBrush : Theme.TextSecondary,
+                    Foreground = isRunningBox ? Theme.AccentBrush : Theme.TextSecondary,
                     Cursor = Cursors.Hand
                 };
                 metaTb.MouseLeftButtonUp += delegate {
@@ -479,11 +492,11 @@ namespace NativeNotch.UI
             if (!item.Done)
             {
                 NotchButton focusBtn = new NotchButton(
-                    Icons.Make(Icons.Play, 10, isRunningBox ? Theme.Obsidian : Theme.TextPrimary, false),
+                    Icons.Make(Icons.Play, 10, isRunningBox ? Theme.AccentDarkText : Theme.TextPrimary, false),
                     22, 22, 7,
-                    isRunningBox ? _accentBrush : Theme.Obsidian,
-                    isRunningBox ? _accentBrush : Theme.SurfaceHover,
-                    isRunningBox ? _accentBrush : Theme.BorderHairline
+                    isRunningBox ? Theme.AccentBrush : Theme.Obsidian,
+                    isRunningBox ? Theme.AccentBrush : Theme.SurfaceHover,
+                    isRunningBox ? Theme.AccentBrush : Theme.BorderHairline
                 );
                 focusBtn.ToolTip = _isFa ? "شروع تایم‌باکس در ناتچ" : "Start Timebox";
                 focusBtn.Margin = new Thickness(0, 0, 4, 0);
@@ -548,12 +561,8 @@ namespace NativeNotch.UI
             int streak = habit.GetStreak(today);
 
             Border row = new Border {
-                Background = doneToday
-                    ? Theme.Freeze(Color.FromArgb(20, _accentColor.R, _accentColor.G, _accentColor.B))
-                    : Theme.Freeze(Color.FromArgb(12, 255, 255, 255)),
-                BorderBrush = doneToday
-                    ? Theme.Freeze(Color.FromArgb(95, _accentColor.R, _accentColor.G, _accentColor.B))
-                    : Theme.Freeze(Color.FromArgb(18, 255, 255, 255)),
+                Background = doneToday ? Theme.AccentSoftBg : Theme.Obsidian,
+                BorderBrush = doneToday ? Theme.AccentBorder : Theme.BorderHairline,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(7, 5, 7, 5),
@@ -565,12 +574,12 @@ namespace NativeNotch.UI
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            UIElement checkContent = doneToday ? (UIElement)Icons.Make(Icons.Check, 11, Theme.Obsidian, true) : null;
+            UIElement checkContent = doneToday ? (UIElement)Icons.Make(Icons.Check, 11, Theme.AccentDarkText, true) : null;
             NotchButton chk = new NotchButton(
                 checkContent, 20, 20, 10,
-                doneToday ? _accentBrush : Brushes.Transparent,
-                doneToday ? _accentBrush : Theme.SurfaceHover,
-                doneToday ? _accentBrush : Theme.BorderStrong
+                doneToday ? Theme.AccentBrush : Brushes.Transparent,
+                doneToday ? Theme.AccentBrush : Theme.SurfaceHover,
+                doneToday ? Theme.AccentBrush : Theme.BorderStrong
             );
             chk.VerticalAlignment = VerticalAlignment.Center;
             chk.Margin = new Thickness(0, 0, 7, 0);
@@ -602,7 +611,7 @@ namespace NativeNotch.UI
                     Width = (d == 0) ? 7 : 5.5,
                     Height = 5.5,
                     CornerRadius = new CornerRadius(2.5),
-                    Background = hit ? _accentBrush : Theme.Freeze(Color.FromArgb(36, 255, 255, 255)),
+                    Background = hit ? Theme.AccentBrush : Theme.TrackBg,
                     Margin = new Thickness(0, 0, 2.5, 0)
                 };
                 dots.Children.Add(dot);
@@ -615,7 +624,7 @@ namespace NativeNotch.UI
                     Text = _isFa ? JalaliHelper.ToFaDigits(streak.ToString()) + " روز" : streak + "d",
                     FontSize = 9.5,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = _accentBrush,
+                    Foreground = Theme.AccentBrush,
                     Margin = new Thickness(5, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Center
                 };

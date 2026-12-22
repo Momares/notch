@@ -18,6 +18,14 @@ namespace NativeNotch.Services
         public bool AcOnline;
     }
 
+    public struct PowerSnapshot
+    {
+        public bool HasBattery;
+        public int BatteryPercent;
+        public bool IsCharging;
+        public bool AcOnline;
+    }
+
     public class SystemService
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -71,7 +79,21 @@ namespace NativeNotch.Services
             return ((ulong)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
         }
 
-        public SystemSnapshot GetSnapshot()
+        public PowerSnapshot GetPowerStatusOnly()
+        {
+            PowerSnapshot p = new PowerSnapshot { AcOnline = true, BatteryPercent = 100 };
+            SYSTEM_POWER_STATUS pwr;
+            if (GetSystemPowerStatus(out pwr))
+            {
+                p.HasBattery = (pwr.BatteryFlag & 128) == 0 && pwr.BatteryFlag != 255 && pwr.BatteryLifePercent <= 100;
+                p.BatteryPercent = pwr.BatteryLifePercent <= 100 ? (int)pwr.BatteryLifePercent : 100;
+                p.IsCharging = (pwr.BatteryFlag & 8) != 0;
+                p.AcOnline = pwr.ACLineStatus == 1;
+            }
+            return p;
+        }
+
+        public SystemSnapshot GetSnapshot(bool includeNetwork)
         {
             SystemSnapshot snap = new SystemSnapshot();
 
@@ -105,45 +127,45 @@ namespace NativeNotch.Services
                 snap.RamUsedGb = Math.Round((mem.ullTotalPhys - mem.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0), 1);
             }
 
-            long rx = 0, tx = 0;
-            try
+            if (includeNetwork)
             {
-                NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
-                for (int i = 0; i < nics.Length; i++)
+                long rx = 0, tx = 0;
+                try
                 {
-                    NetworkInterface nic = nics[i];
-                    if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
-                        nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
-                    IPv4InterfaceStatistics stats = nic.GetIPv4Statistics();
-                    rx += stats.BytesReceived;
-                    tx += stats.BytesSent;
+                    NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+                    for (int i = 0; i < nics.Length; i++)
+                    {
+                        NetworkInterface nic = nics[i];
+                        if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                        if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                            nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                        IPv4InterfaceStatistics stats = nic.GetIPv4Statistics();
+                        rx += stats.BytesReceived;
+                        tx += stats.BytesSent;
+                    }
                 }
-            }
-            catch { }
+                catch (Exception ex) { AppLogger.Error("SystemService.Net", ex, 60); }
 
-            DateTime now = DateTime.UtcNow;
-            if (_prevNet != DateTime.MinValue)
-            {
-                double secs = (now - _prevNet).TotalSeconds;
-                if (secs > 0.1)
+                DateTime now = DateTime.UtcNow;
+                if (_prevNet != DateTime.MinValue)
                 {
-                    if (rx >= _prevRx) snap.NetDownBps = (rx - _prevRx) / secs;
-                    if (tx >= _prevTx) snap.NetUpBps = (tx - _prevTx) / secs;
+                    double secs = (now - _prevNet).TotalSeconds;
+                    if (secs > 0.1)
+                    {
+                        if (rx >= _prevRx) snap.NetDownBps = (rx - _prevRx) / secs;
+                        if (tx >= _prevTx) snap.NetUpBps = (tx - _prevTx) / secs;
+                    }
                 }
+                _prevRx = rx;
+                _prevTx = tx;
+                _prevNet = now;
             }
-            _prevRx = rx;
-            _prevTx = tx;
-            _prevNet = now;
 
-            SYSTEM_POWER_STATUS pwr;
-            if (GetSystemPowerStatus(out pwr))
-            {
-                snap.HasBattery = (pwr.BatteryFlag & 128) == 0 && pwr.BatteryFlag != 255 && pwr.BatteryLifePercent <= 100;
-                snap.BatteryPercent = pwr.BatteryLifePercent <= 100 ? (int)pwr.BatteryLifePercent : 100;
-                snap.IsCharging = (pwr.BatteryFlag & 8) != 0;
-                snap.AcOnline = pwr.ACLineStatus == 1;
-            }
+            PowerSnapshot pwr = GetPowerStatusOnly();
+            snap.HasBattery = pwr.HasBattery;
+            snap.BatteryPercent = pwr.BatteryPercent;
+            snap.IsCharging = pwr.IsCharging;
+            snap.AcOnline = pwr.AcOnline;
 
             return snap;
         }

@@ -59,6 +59,8 @@ namespace NativeNotch.Services
     public class SpectrumService
     {
         private volatile bool _stop = false;
+        private volatile bool _paused = false;
+        private readonly ManualResetEventSlim _activeSignal = new ManualResetEventSlim(true);
         private Thread _thread;
         private const int FFT_SIZE = 256;
         public const int NUM_BARS = 24;
@@ -81,18 +83,39 @@ namespace NativeNotch.Services
             }
         }
 
-        public void Start()
+        public void Start(bool startPaused)
         {
             if (_thread != null) return;
             _stop = false;
+            SetPaused(startPaused);
             _thread = new Thread(CaptureLoop);
             _thread.IsBackground = true;
+            _thread.Name = "NotchSpectrumLoopback";
             _thread.Start();
+        }
+
+        public void SetPaused(bool paused)
+        {
+            _paused = paused;
+            if (paused)
+            {
+                _activeSignal.Reset();
+                lock (_barLock)
+                {
+                    for (int b = 0; b < NUM_BARS; b++) _smoothBars[b] = 0;
+                    _peak = 0;
+                }
+            }
+            else
+            {
+                _activeSignal.Set();
+            }
         }
 
         public void Stop()
         {
             _stop = true;
+            _activeSignal.Set();
         }
 
         public void CopyBars(double[] dest, out double peak)
@@ -109,6 +132,13 @@ namespace NativeNotch.Services
         {
             while (!_stop)
             {
+                // True pause: release all WASAPI resources and sleep with 0% CPU until resumed
+                if (_paused)
+                {
+                    try { _activeSignal.Wait(500); } catch { }
+                    continue;
+                }
+
                 IMMDevice dev = null;
                 IAudioClient client = null;
                 IAudioCaptureClient capture = null;
@@ -149,7 +179,7 @@ namespace NativeNotch.Services
                     int bytesPerFrame = fmt.nBlockAlign;
                     byte[] rawBuf = new byte[65536];
 
-                    while (!_stop)
+                    while (!_stop && !_paused)
                     {
                         uint packetLen = 0;
                         if (capture.GetNextPacketSize(out packetLen) != 0) break;
@@ -211,16 +241,20 @@ namespace NativeNotch.Services
                                 }
                                 _peak *= 0.7;
                             }
-                            Thread.Sleep(24);
+                            Thread.Sleep(35);
                         }
                         else
                         {
                             ComputeBars(framePeak);
-                            Thread.Sleep(18);
+                            Thread.Sleep(22);
                         }
                     }
                 }
-                catch { Thread.Sleep(1200); }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("SpectrumService", ex, 60);
+                    Thread.Sleep(1200);
+                }
                 finally
                 {
                     if (client != null) { try { client.Stop(); } catch { } Marshal.ReleaseComObject(client); }
